@@ -74,8 +74,20 @@
       <option value="0.65" selected>Steady</option>
       <option value="0.42">Brisk</option>
     </select>
+    <label for="flowSel">Note flow</label>
+    <select id="flowSel">
+      <option value="wait">Wait for me — highway pauses at each note until I sing it</option>
+      <option value="flow">Keep tempo — notes keep moving; hit them as they cross the line</option>
+    </select>
+    <label for="strictSel">Judging strictness</label>
+    <select id="strictSel">
+      <option value="loose">Loose — wide pitch window, short hold</option>
+      <option value="standard" selected>Standard</option>
+      <option value="strict">Strict — tight pitch window, longer hold</option>
+    </select>
+    <div class="status" id="strictInfo"></div>
     <label style="display:flex; align-items:center; gap:10px; margin-top:14px; font-size:16px; color:#f3ead9;">
-      <input type="checkbox" id="guideChk" checked style="width:24px; height:24px;"> Play each target note before I sing it
+      <input type="checkbox" id="guideChk" checked style="width:24px; height:24px;"> Play each target note before I sing it (wait mode)
     </label>
 
     <div class="row" style="margin-top:12px;">
@@ -215,6 +227,23 @@ $('micBtn').addEventListener('click', function(){
   }).catch(function(err){ $('micStatus').textContent='❌ Mic blocked: '+err.name+' — '+err.message; });
 });
 
+/* ---------- settings: flow mode + strictness ---------- */
+var TOLS={
+  loose:    {tol:0.65, hold:150, label:'Loose: ±65 cents to count as the note, hold 0.15s.'},
+  standard: {tol:0.50, hold:220, label:'Standard: within a semitone (±50 cents), hold ~0.2s.'},
+  strict:   {tol:0.35, hold:320, label:'Strict: ±35 cents, hold ~0.3s. For when a song feels easy.'}
+};
+var SETTINGS={flow:'wait', strict:'standard'};
+try { var sv=JSON.parse(localStorage.getItem('musicPracticeVoiceSettings')||'null'); if(sv){ SETTINGS.flow=sv.flow||'wait'; SETTINGS.strict=sv.strict||'standard'; } } catch(e){}
+$('flowSel').value=SETTINGS.flow; $('strictSel').value=SETTINGS.strict;
+function saveSettings(){ SETTINGS.flow=$('flowSel').value; SETTINGS.strict=$('strictSel').value;
+  $('strictInfo').textContent=TOLS[SETTINGS.strict].label + (SETTINGS.flow==='flow' ? ' In keep-tempo mode a note you don\'t land scores 0 and the song moves on.' : '');
+  try { localStorage.setItem('musicPracticeVoiceSettings', JSON.stringify(SETTINGS)); } catch(e){} }
+$('flowSel').addEventListener('change', saveSettings);
+$('strictSel').addEventListener('change', saveSettings);
+saveSettings();
+function tol(){ return TOLS[SETTINGS.strict]; }
+
 /* ---------- session engine (hybrid wait-mode) ---------- */
 var S=null; // session state
 var trace=[]; // {t, midi}
@@ -238,7 +267,15 @@ function startSession(){
   $('stageTitle').textContent=seq.title;
   $('summaryCard').classList.add('hidden');
   $('stopBtn').disabled=false; $('startBtn').disabled=true; $('listenBtn').disabled=true;
-  activateNote();
+  $('scoreVal').textContent='0'; $('streakVal').textContent='0';
+  if(SETTINGS.flow==='flow'){
+    S.phase='flow'; S.flowStart=performance.now()+600; S.beatSec=parseFloat($('speedSel').value,10);
+    S.cur=-1; S.holdStart=null; S.devSum=0; S.devN=0;
+    $('stageStatus').textContent='Keep-tempo mode: sing each note as it reaches the line.';
+    $('targetNote').textContent='Ready…'; $('targetLyric').textContent='';
+  } else {
+    activateNote();
+  }
 }
 function activateNote(){
   var n=S.seq.notes[S.idx];
@@ -270,11 +307,35 @@ function noteHit(){
   S.advUntil=performance.now()+ n.beats*beatSec*1000;
   S.advDur=n.beats*beatSec*1000;
 }
+function flowHit(){
+  var n=S.seq.notes[S.idx];
+  var beatSec=S.beatSec;
+  var noteStartMs=S.flowStart + S.starts[S.idx]*beatSec*1000;
+  var into=Math.max(0,(performance.now()-noteStartMs)/1000); // seconds into the note's window
+  var avgDev=S.devN? S.devSum/S.devN : 50;
+  var timePts=Math.max(10, Math.min(60, 60 - into*18));
+  var accPts=Math.round(40*Math.max(0, 1-avgDev/60));
+  var pts=Math.round(timePts+accPts);
+  S.score+=pts; S.streak++; S.best=Math.max(S.best,S.streak);
+  S.results.push({midi:n.midi, pts:pts, elapsed:into, dev:avgDev, miss:false});
+  $('scoreVal').textContent=S.score; $('streakVal').textContent=S.streak;
+  $('stageStatus').textContent='✓ '+midiName(n.midi)+' — '+pts+' pts';
+  S.curHit=true;
+}
+function flowMiss(){
+  var n=S.seq.notes[S.idx];
+  S.streak=0;
+  S.results.push({midi:n.midi, pts:0, elapsed:0, dev:0, miss:true});
+  $('streakVal').textContent='0';
+  $('stageStatus').textContent='✗ Missed '+midiName(n.midi);
+}
 function finishSession(){
   var total=S.seq.notes.length, max=S.seq.notes.length*100;
-  var avgDev=S.results.reduce(function(a,r){return a+r.dev;},0)/Math.max(1,S.results.length);
-  var avgTime=S.results.reduce(function(a,r){return a+r.elapsed;},0)/Math.max(1,S.results.length);
-  $('summary').innerHTML='You sang <b>'+S.seq.title+'</b>: <b>'+S.score+'</b> of '+max+' points across '+total+' notes.<br>'+
+  var hitRes=S.results.filter(function(r){return !r.miss;});
+  var avgDev=hitRes.reduce(function(a,r){return a+r.dev;},0)/Math.max(1,hitRes.length);
+  var avgTime=hitRes.reduce(function(a,r){return a+r.elapsed;},0)/Math.max(1,hitRes.length);
+  var misses=S.results.filter(function(r){return r.miss;}).length;
+  $('summary').innerHTML='You sang <b>'+S.seq.title+'</b>: <b>'+S.score+'</b> of '+max+' points across '+total+' notes'+(misses? ' ('+misses+' missed)':'')+'.<br>'+
     'Average pitch accuracy: about '+Math.round(avgDev)+' cents off. Average time to land each note: '+avgTime.toFixed(1)+'s. Best streak: '+S.best+'.';
   try {
     var hist=JSON.parse(localStorage.getItem('musicPracticeVoiceHistory')||'[]');
@@ -317,13 +378,41 @@ function frame(){
   while(trace.length && trace[0].t<now-6000) trace.shift();
 
   if(S && S.phase==='wait'){
-    var target=S.seq.notes[S.idx].midi;
-    if(sungMidi!==null && Math.abs(sungMidi-target)<=0.5){
+    var target=S.seq.notes[S.idx].midi, T=tol();
+    if(sungMidi!==null && Math.abs(sungMidi-target)<=T.tol){
       if(S.holdStart===null){ S.holdStart=now; S.devSum=0; S.devN=0; }
       S.devSum+=Math.abs(sungMidi-target)*100; S.devN++;
-      if(now-S.holdStart>=220) noteHit();
+      if(now-S.holdStart>=T.hold) noteHit();
     } else S.holdStart=null;
     S.pos=S.starts[S.idx];
+  }
+  if(S && S.phase==='flow'){
+    var el=(now-S.flowStart)/1000;
+    S.pos=Math.max(0, el/S.beatSec);
+    var total=S.starts[S.starts.length-1]+S.seq.notes[S.seq.notes.length-1].beats;
+    // find current note index
+    var i=0; while(i<S.seq.notes.length-1 && S.starts[i+1]<=S.pos) i++;
+    if(S.cur!==i){
+      // previous note ended without a hit?
+      if(S.cur>=0 && !S.curHit && S.results.length===S.cur) { S.idx=S.cur; flowMiss(); }
+      S.cur=i; S.idx=i; S.curHit=false; S.holdStart=null; S.devSum=0; S.devN=0;
+      var nn=S.seq.notes[i];
+      $('targetNote').textContent=midiName(nn.midi);
+      $('targetLyric').textContent=nn.lyric||'';
+      $('noteProg').textContent=(i+1)+' / '+S.seq.notes.length;
+    }
+    if(!S.curHit){
+      var tg=S.seq.notes[S.cur].midi, T2=tol();
+      if(sungMidi!==null && Math.abs(sungMidi-tg)<=T2.tol){
+        if(S.holdStart===null){ S.holdStart=now; S.devSum=0; S.devN=0; }
+        S.devSum+=Math.abs(sungMidi-tg)*100; S.devN++;
+        if(now-S.holdStart>=Math.min(T2.hold,200)) flowHit();
+      } else S.holdStart=null;
+    }
+    if(S.pos>=total){
+      if(!S.curHit && S.results.length===S.cur){ S.idx=S.cur; flowMiss(); }
+      finishSession();
+    }
   }
   if(S && S.phase==='advance'){
     var k=1-Math.max(0,(S.advUntil-now))/S.advDur;
@@ -379,8 +468,9 @@ function drawHighway(now){
     var w=Math.max(30, n.beats*pxPerBeat-8);
     if(x+w<0 || x>W) return;
     var active=S && S.phase!=='listen' && i===S.idx;
-    var done=S && S.results && i<S.results.length;
-    ctx.fillStyle=done? '#3f7a3f' : (active? '#e8823a' : '#4a4237');
+    var res=S && S.results ? S.results[i] : null;
+    var done=!!res;
+    ctx.fillStyle=res? (res.miss? '#8a3b3b' : '#3f7a3f') : (active? '#e8823a' : '#4a4237');
     var nh=34, ny=y(n.midi)-nh/2;
     ctx.beginPath();
     if(ctx.roundRect) ctx.roundRect(x, ny, w, nh, 10); else ctx.rect(x, ny, w, nh);
