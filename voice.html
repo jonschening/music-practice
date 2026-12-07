@@ -63,9 +63,11 @@
     </div>
 
     <div id="songPanel" class="hidden">
-      <label for="songSel">Song (public domain)</label>
+      <label for="songSel">Song</label>
       <select id="songSel"></select>
       <div class="status" id="songInfo"></div>
+      <label for="transposeSel">Transpose (semitones)</label>
+      <select id="transposeSel"></select>
     </div>
 
     <label for="speedSel">Pace (how fast notes move on after you hit them)</label>
@@ -96,6 +98,21 @@
     </div>
     <div class="row" style="margin-top:8px;">
       <button class="secondary" id="stopBtn" disabled>⏹ Stop</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>📚 Song library</h2>
+    <div class="status" style="margin-top:0;">Import a song file — <b>JSON</b> (our format), <b>MusicXML</b> (.xml / .musicxml, first melodic line + lyrics), or <b>ABC notation</b> (.abc or pasted text). Imported songs save on this device under “My songs”, auto-transposed into your range.</div>
+    <label for="importFile">Song file</label>
+    <input type="file" id="importFile" accept=".json,.xml,.musicxml,.abc,.txt" style="width:100%; font-size:16px; color:#f3ead9; padding:10px 0;">
+    <label for="importText">…or paste the song text here</label>
+    <textarea id="importText" rows="4" placeholder="Paste JSON, MusicXML, or ABC notation…" style="width:100%; background:#2c2721; color:#f3ead9; border:1px solid #4a4237; border-radius:10px; padding:12px; font-size:14px;"></textarea>
+    <button id="importBtn" style="margin-top:10px;">⬆ Import song</button>
+    <div class="status" id="importStatus"></div>
+    <div class="row" style="margin-top:6px;">
+      <button class="secondary" id="exportBtn">⬇ Export selected song (JSON)</button>
+      <button class="secondary" id="deleteBtn">🗑 Delete imported song</button>
     </div>
   </div>
 
@@ -155,12 +172,37 @@ var SONGS=[
     [52,1,'Joy-'],[52,1,'ful'],[53,1,'joy-'],[55,1,'ful'],[55,1,'we'],[53,1,'a-'],[52,1,'dore'],[50,1,'Thee,'],
     [48,1,'God'],[48,1,'of'],[50,1,'glo-'],[52,1,'ry,'],[52,1.5,'Lord'],[50,0.5,'of'],[50,2,'love'] ]}
 ];
+SONGS.forEach(function(s){ s.notes=s.notes.map(function(n){ return {midi:n[0], beats:n[1], lyric:n[2]||''}; }); });
+var MYSONGS=[];
+try { MYSONGS=JSON.parse(localStorage.getItem('musicPracticeMySongs')||'[]'); } catch(e){ MYSONGS=[]; }
+function saveMySongs(){ try { localStorage.setItem('musicPracticeMySongs', JSON.stringify(MYSONGS)); } catch(e){} }
 var songSel=$('songSel');
-SONGS.forEach(function(s,i){ var o=document.createElement('option'); o.value=i; o.textContent=s.title; songSel.appendChild(o); });
-function updateSongInfo(){ var s=SONGS[parseInt(songSel.value,10)];
-  var midis=s.notes.map(function(n){return n[0];});
-  $('songInfo').textContent=s.key+' · spans '+midiName(Math.min.apply(null,midis))+'–'+midiName(Math.max.apply(null,midis))+' · '+s.notes.length+' notes'; }
-songSel.addEventListener('change', updateSongInfo); updateSongInfo();
+function fillSongs(selectVal){
+  songSel.innerHTML='';
+  var g1=document.createElement('optgroup'); g1.label='Built-in (public domain)';
+  SONGS.forEach(function(s,i){ var o=document.createElement('option'); o.value='b:'+i; o.textContent=s.title; g1.appendChild(o); });
+  songSel.appendChild(g1);
+  if(MYSONGS.length){
+    var g2=document.createElement('optgroup'); g2.label='My songs (imported)';
+    MYSONGS.forEach(function(s,i){ var o=document.createElement('option'); o.value='m:'+i; o.textContent=s.title; g2.appendChild(o); });
+    songSel.appendChild(g2);
+  }
+  if(selectVal) songSel.value=selectVal;
+  updateSongInfo();
+}
+function getSelectedSong(){
+  var v=songSel.value||'b:0', parts=v.split(':');
+  return parts[0]==='m' ? MYSONGS[parseInt(parts[1],10)] : SONGS[parseInt(parts[1],10)];
+}
+function updateSongInfo(){ var s=getSelectedSong(); if(!s) return;
+  var midis=s.notes.filter(function(n){return n.midi!==null;}).map(function(n){return n.midi;});
+  if(!midis.length){ $('songInfo').textContent=s.notes.length+' notes'; return; }
+  $('songInfo').textContent=(s.key||'imported')+' · spans '+midiName(Math.min.apply(null,midis))+'–'+midiName(Math.max.apply(null,midis))+' · '+s.notes.length+' notes'; }
+songSel.addEventListener('change', updateSongInfo);
+var transposeSel=$('transposeSel');
+for(var tv=-6; tv<=6; tv++){ var to=document.createElement('option'); to.value=tv; to.textContent=(tv>0?'+':'')+tv; transposeSel.appendChild(to); }
+transposeSel.value='0';
+fillSongs();
 
 function fillStarts(){
   var pat=PATTERNS[$('patternSel').value];
@@ -253,8 +295,9 @@ function buildSequence(){
     return { title: pat.name+' from '+midiName(start),
       notes: pat.steps.map(function(st){ return {midi:start+st, beats:1, lyric:midiName(start+st)}; }) };
   }
-  var s=SONGS[parseInt(songSel.value,10)];
-  return { title: s.title, notes: s.notes.map(function(n){ return {midi:n[0], beats:n[1], lyric:n[2]}; }) };
+  var s=getSelectedSong();
+  var tp=parseInt(transposeSel.value||'0',10);
+  return { title: s.title, notes: s.notes.map(function(n){ return {midi:(n.midi===null? null : n.midi+tp), beats:n.beats, lyric:n.lyric||''}; }) };
 }
 function beatStarts(notes){ var acc=0, out=[]; notes.forEach(function(n){ out.push(acc); acc+=n.beats; }); return out; }
 
@@ -277,8 +320,25 @@ function startSession(){
     activateNote();
   }
 }
+function startAdvance(){
+  var n=S.seq.notes[S.idx];
+  S.phase='advance';
+  S.advFrom=S.starts[S.idx];
+  S.advTo=(S.idx+1<S.seq.notes.length)? S.starts[S.idx+1] : S.starts[S.idx]+n.beats;
+  var beatSec=parseFloat($('speedSel').value,10);
+  S.advDur=n.beats*beatSec*1000;
+  S.advUntil=performance.now()+S.advDur;
+}
 function activateNote(){
   var n=S.seq.notes[S.idx];
+  if(n.midi===null){
+    S.phase='rest'; S.restStart=performance.now();
+    $('targetNote').textContent='𝄽';
+    $('targetLyric').textContent='rest';
+    $('noteProg').textContent=(S.idx+1)+' / '+S.seq.notes.length;
+    $('stageStatus').textContent='Rest — breathe…';
+    return;
+  }
   S.t0=performance.now(); S.holdStart=null; S.devSum=0; S.devN=0; S.phase='wait'; S.guidePlayed=false;
   $('targetNote').textContent=midiName(n.midi);
   $('targetLyric').textContent=n.lyric||'';
@@ -299,13 +359,7 @@ function noteHit(){
   $('scoreVal').textContent=S.score;
   $('streakVal').textContent=S.streak;
   $('stageStatus').textContent='✓ '+midiName(n.midi)+' — '+pts+' pts ('+elapsed.toFixed(1)+'s, avg '+Math.round(avgDev)+'¢ off)';
-  // advance: animate the highway to the next note over its beat length
-  S.phase='advance';
-  S.advFrom=S.starts[S.idx];
-  S.advTo=(S.idx+1<S.seq.notes.length)? S.starts[S.idx+1] : S.starts[S.idx]+n.beats;
-  var beatSec=parseFloat($('speedSel').value,10);
-  S.advUntil=performance.now()+ n.beats*beatSec*1000;
-  S.advDur=n.beats*beatSec*1000;
+  startAdvance();
 }
 function flowHit(){
   var n=S.seq.notes[S.idx];
@@ -330,7 +384,7 @@ function flowMiss(){
   $('stageStatus').textContent='✗ Missed '+midiName(n.midi);
 }
 function finishSession(){
-  var total=S.seq.notes.length, max=S.seq.notes.length*100;
+  var total=S.seq.notes.filter(function(n){return n.midi!==null;}).length, max=total*100;
   var hitRes=S.results.filter(function(r){return !r.miss;});
   var avgDev=hitRes.reduce(function(a,r){return a+r.dev;},0)/Math.max(1,hitRes.length);
   var avgTime=hitRes.reduce(function(a,r){return a+r.elapsed;},0)/Math.max(1,hitRes.length);
@@ -360,7 +414,7 @@ $('listenBtn').addEventListener('click', function(){
   listening=true; $('listenBtn').disabled=true; $('startBtn').disabled=true;
   $('stageTitle').textContent=seq.title+' (listening)';
   var t=0.15;
-  seq.notes.forEach(function(n){ playTone(n.midi, Math.min(1.1, n.beats*beatSec*0.95), t); t+=n.beats*beatSec; });
+  seq.notes.forEach(function(n){ if(n.midi!==null) playTone(n.midi, Math.min(1.1, n.beats*beatSec*0.95), t); t+=n.beats*beatSec; });
   S={ seq:seq, starts:beatStarts(seq.notes), idx:0, pos:0, phase:'listen', listenStart:performance.now()+150, beatSec:beatSec, results:[], score:0, streak:0, best:0 };
   setTimeout(function(){ listening=false; if(S&&S.phase==='listen'){ S=null; $('stageStatus').textContent='That’s the melody. Now tap Start and sing it.'; } $('listenBtn').disabled=false; $('startBtn').disabled=false; }, t*1000+400);
 });
@@ -401,6 +455,7 @@ function frame(){
       $('targetLyric').textContent=nn.lyric||'';
       $('noteProg').textContent=(i+1)+' / '+S.seq.notes.length;
     }
+    if(S.seq.notes[S.cur].midi===null){ S.curHit=true; $('targetNote').textContent='𝄽'; }
     if(!S.curHit){
       var tg=S.seq.notes[S.cur].midi, T2=tol();
       if(sungMidi!==null && Math.abs(sungMidi-tg)<=T2.tol){
@@ -413,6 +468,12 @@ function frame(){
       if(!S.curHit && S.results.length===S.cur){ S.idx=S.cur; flowMiss(); }
       finishSession();
     }
+  }
+  if(S && S.phase==='rest'){
+    var rn=S.seq.notes[S.idx], beatSecR=parseFloat($('speedSel').value,10);
+    var rel=(now-S.restStart)/(rn.beats*beatSecR*1000);
+    S.pos=S.starts[S.idx] + rn.beats*Math.min(1, rel);
+    if(rel>=1) startAdvance();
   }
   if(S && S.phase==='advance'){
     var k=1-Math.max(0,(S.advUntil-now))/S.advDur;
@@ -430,7 +491,7 @@ function frame(){
     if(S.pos>=total) S.pos=total;
     // highlight current note in readouts
     var i=0; while(i<S.seq.notes.length-1 && S.starts[i+1]<=S.pos) i++;
-    $('targetNote').textContent=midiName(S.seq.notes[i].midi);
+    $('targetNote').textContent=S.seq.notes[i].midi===null? '𝄽' : midiName(S.seq.notes[i].midi);
     $('targetLyric').textContent=S.seq.notes[i].lyric||'';
     $('noteProg').textContent=(i+1)+' / '+S.seq.notes.length;
   }
@@ -442,7 +503,7 @@ function drawHighway(now){
   var W=cv.width=cv.clientWidth*2, H=cv.height=500;
   ctx.clearRect(0,0,W,H);
   var seq=S? S.seq : buildSequence();
-  var midis=seq.notes.map(function(n){return n.midi;});
+  var midis=seq.notes.filter(function(n){return n.midi!==null;}).map(function(n){return n.midi;});
   var lo=Math.min.apply(null,midis)-2, hi=Math.max.apply(null,midis)+2;
   var pxPerBeat=170, playX=W*0.26;
   var pos=S? S.pos : 0;
@@ -463,7 +524,19 @@ function drawHighway(now){
   ctx.beginPath(); ctx.moveTo(playX,0); ctx.lineTo(playX,H); ctx.stroke(); ctx.lineWidth=1;
   // notes
   var starts=beatStarts(seq.notes);
+  var lastMidi=midis.length? midis[0] : 55;
   seq.notes.forEach(function(n,i){
+    if(n.midi===null){
+      var xr=playX+(starts[i]-pos)*pxPerBeat, wr=Math.max(24, n.beats*pxPerBeat-8);
+      if(xr+wr>0 && xr<W){
+        ctx.strokeStyle='#6b5f4c'; ctx.lineWidth=2;
+        ctx.strokeRect(xr, y(lastMidi)-17, wr, 34);
+        ctx.fillStyle='#8d8171'; ctx.font='20px sans-serif'; ctx.fillText('𝄽 rest', xr+8, y(lastMidi)+7);
+        ctx.lineWidth=1;
+      }
+      return;
+    }
+    lastMidi=n.midi;
     var x=playX+(starts[i]-pos)*pxPerBeat;
     var w=Math.max(30, n.beats*pxPerBeat-8);
     if(x+w<0 || x>W) return;
@@ -499,6 +572,183 @@ function drawHighway(now){
     ctx.beginPath(); ctx.arc(playX, y(sungMidi), 9, 0, Math.PI*2); ctx.fill();
   }
 }
+
+/* ---------- song import: JSON / MusicXML / ABC ---------- */
+function clampBeats(b){ return Math.min(8, Math.max(0.25, Math.round(b*4)/4)); }
+function normalizeSong(title, key, notes, source){
+  var clean=notes.filter(function(n){ return n && n.beats>0; }).map(function(n){
+    return { midi:(n.midi===null||n.midi===undefined)? null : Math.round(n.midi), beats:clampBeats(n.beats||1), lyric:n.lyric||'' };
+  });
+  if(clean.length<4) throw new Error('Only '+clean.length+' notes found — too few for a song.');
+  return { title:title||'Imported song', key:key||source, source:source, notes:clean };
+}
+function autoFit(song){
+  var midis=song.notes.filter(function(n){return n.midi!==null;}).map(function(n){return n.midi;});
+  if(!midis.length) return 0;
+  var lo=Math.min.apply(null,midis), hi=Math.max.apply(null,midis);
+  if(lo>=RANGE.low && hi<=RANGE.high) return 0;
+  var best=0, bestScore=1e9;
+  for(var s=-12;s<=12;s++){
+    var out=0, dist=0;
+    midis.forEach(function(m){ var mm=m+s; if(mm<RANGE.low){ out++; dist+=RANGE.low-mm; } if(mm>RANGE.high){ out++; dist+=mm-RANGE.high; } });
+    var score=out*100+dist+Math.abs(s)*0.1;
+    if(score<bestScore){ bestScore=score; best=s; }
+  }
+  if(best!==0) song.notes.forEach(function(n){ if(n.midi!==null) n.midi+=best; });
+  return best;
+}
+function parseJSONSong(text){
+  var j=JSON.parse(text);
+  var arr=j.notes||j;
+  if(!Array.isArray(arr)) throw new Error('JSON has no notes array.');
+  var notes=arr.map(function(n){
+    if(Array.isArray(n)) return {midi:n[0], beats:n[1], lyric:n[2]||''};
+    return {midi:(n.midi===undefined? null : n.midi), beats:n.beats||n.duration||1, lyric:n.lyric||''};
+  });
+  return normalizeSong(j.title, j.key, notes, 'JSON import');
+}
+function parseMusicXML(text){
+  var doc=new DOMParser().parseFromString(text, 'text/xml');
+  if(doc.getElementsByTagName('parsererror').length) throw new Error('That XML did not parse.');
+  var title='Imported song';
+  var wt=doc.getElementsByTagName('work-title')[0] || doc.getElementsByTagName('movement-title')[0];
+  if(wt) title=wt.textContent.trim();
+  var part=doc.getElementsByTagName('part')[0];
+  if(!part) throw new Error('No <part> found in that MusicXML.');
+  var divisions=1, notes=[], typeBeats={'whole':4,'half':2,'quarter':1,'eighth':0.5,'16th':0.25,'32nd':0.125};
+  var stepBase={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+  var firstAttrs=part.getElementsByTagName('attributes')[0];
+  if(firstAttrs){ var dv0=firstAttrs.getElementsByTagName('divisions')[0]; if(dv0) divisions=parseFloat(dv0.textContent)||divisions; }
+  var noteEls=part.getElementsByTagName('note');
+  for(var i=0;i<noteEls.length;i++){
+    var el=noteEls[i];
+    // keep divisions current from any attributes seen so far in the document order of this part
+    var measure=el.parentNode;
+    // (divisions are read from <attributes> elements preceding notes in the same measure scan below)
+    if(el.getElementsByTagName('chord').length) continue;
+    if(el.getElementsByTagName('grace').length) continue;
+    var attrsNow=measure.getElementsByTagName('attributes');
+    for(var a2=0;a2<attrsNow.length;a2++){ var dvN=attrsNow[a2].getElementsByTagName('divisions')[0]; if(dvN) divisions=parseFloat(dvN.textContent)||divisions; }
+    var durEl=el.getElementsByTagName('duration')[0];
+    var beats=null;
+    if(durEl) beats=parseFloat(durEl.textContent)/divisions;
+    else {
+      var ty=el.getElementsByTagName('type')[0];
+      if(ty && typeBeats[ty.textContent]){ beats=typeBeats[ty.textContent]; if(el.getElementsByTagName('dot').length) beats*=1.5; }
+      else beats=1;
+    }
+    if(el.getElementsByTagName('rest').length){ notes.push({midi:null, beats:beats, lyric:''}); continue; }
+    var pitch=el.getElementsByTagName('pitch')[0];
+    if(!pitch) continue;
+    var step=pitch.getElementsByTagName('step')[0].textContent;
+    var oct=parseInt(pitch.getElementsByTagName('octave')[0].textContent,10);
+    var alterEl=pitch.getElementsByTagName('alter')[0];
+    var alter=alterEl? parseFloat(alterEl.textContent):0;
+    var midi=(oct+1)*12+stepBase[step]+alter;
+    // ties: a stop-tie continues the previous note — extend it instead of adding
+    var ties=el.getElementsByTagName('tie'), isStop=false;
+    for(var t=0;t<ties.length;t++) if(ties[t].getAttribute('type')==='stop') isStop=true;
+    if(isStop && notes.length && notes[notes.length-1].midi===midi){ notes[notes.length-1].beats+=beats; continue; }
+    var lyric='';
+    var lyr=el.getElementsByTagName('lyric')[0];
+    if(lyr){
+      var tx=lyr.getElementsByTagName('text')[0], sy=lyr.getElementsByTagName('syllabic')[0];
+      if(tx){ lyric=tx.textContent; var sv=sy? sy.textContent:''; if(sv==='begin'||sv==='middle') lyric+='-'; }
+    }
+    notes.push({midi:midi, beats:beats, lyric:lyric});
+  }
+  return normalizeSong(title, 'MusicXML import', notes, 'MusicXML import');
+}
+function parseABC(text){
+  var lines=text.split(/\r?\n/);
+  var title='Imported song', keySig={}, unit=0.5, body=[], lyricLine='';
+  var keyMaps={ 'C':{}, 'G':{F:1}, 'D':{F:1,C:1}, 'A':{F:1,C:1,G:1}, 'E':{F:1,C:1,G:1,D:1},
+    'F':{B:-1}, 'Bb':{B:-1,E:-1}, 'Eb':{B:-1,E:-1,A:-1}, 'Am':{}, 'Em':{F:1}, 'Bm':{F:1,C:1}, 'Dm':{B:-1} };
+  lines.forEach(function(ln){
+    var m=ln.match(/^([A-Za-z]):\s*(.*)$/);
+    if(m){
+      if(m[1]==='T' && title==='Imported song') title=m[2].trim();
+      if(m[1]==='K'){ var k=m[2].trim().split(/\s/)[0]; keySig=keyMaps[k]||{}; }
+      if(m[1]==='L'){ var f=m[2].trim().split('/'); if(f.length===2) unit=(parseFloat(f[0])/parseFloat(f[1]))*4; }
+      if(m[1]==='w') lyricLine=m[2].trim();
+      return;
+    }
+    if(ln.trim()) body.push(ln);
+  });
+  var src=body.join(' ').replace(/"[^"]*"/g,'').replace(/\[[^\]]*\]/g,'').replace(/\{[^}]*\}/g,'').replace(/![^!]*!/g,'');
+  var base={C:60,D:62,E:64,F:65,G:67,A:69,B:71};
+  var re=/(\^|_|=)?([A-Ga-gz])([,']*)(\d+\/\d+|\d+\/|\/\d+|\d+)?/g, mm, notes=[];
+  while((mm=re.exec(src))!==null){
+    var acc=mm[1], letter=mm[2], octMarks=mm[3]||'', lenTok=mm[4]||'';
+    var mult=1;
+    if(lenTok){ if(lenTok.indexOf('/')>=0){ var pp=lenTok.split('/'); mult=(pp[0]? parseFloat(pp[0]):1)/(pp[1]? parseFloat(pp[1]):2); } else mult=parseFloat(lenTok); }
+    var beats=unit*mult;
+    if(letter==='z'){ notes.push({midi:null, beats:beats, lyric:''}); continue; }
+    var midi=base[letter.toUpperCase()] + (letter===letter.toLowerCase()? 12:0);
+    for(var oi=0; oi<octMarks.length; oi++) midi += (octMarks[oi]==="'")? 12 : -12;
+    var alt=(acc==='^')? 1 : (acc==='_')? -1 : (acc==='=')? 0 : (keySig[letter.toUpperCase()]||0);
+    notes.push({midi:midi+alt, beats:beats, lyric:''});
+  }
+  // align lyrics syllables to sung notes
+  if(lyricLine){
+    var syll=[];
+    lyricLine.split(/\s+/).forEach(function(word){
+      if(word==='*') { syll.push(null); return; }
+      var parts=word.split(/(?<=-)/);
+      parts.forEach(function(pt){ if(pt) syll.push(pt.replace(/_$/,'')); });
+    });
+    var si=0;
+    notes.forEach(function(n){ if(n.midi!==null && si<syll.length){ var s=syll[si++]; if(s) n.lyric=s; } });
+  }
+  return normalizeSong(title, 'ABC import', notes, 'ABC import');
+}
+function detectAndParse(text){
+  var t=text.trim();
+  if(!t) throw new Error('Nothing to import — choose a file or paste song text.');
+  if(t.charAt(0)==='{') return parseJSONSong(t);
+  if(t.indexOf('<score-partwise')>=0 || t.indexOf('<?xml')===0) return parseMusicXML(t);
+  if(/^X:/m.test(t) || (/^K:/m.test(t) && /^[A-Ga-gz][,']*[\d|]/m.test(t))) return parseABC(t);
+  if(t.indexOf('<')===0) return parseMusicXML(t);
+  return parseABC(t);
+}
+function doImport(text){
+  var song=detectAndParse(text);
+  var shift=autoFit(song);
+  MYSONGS.push(song); saveMySongs();
+  mode='song'; $('tabSong').click();
+  fillSongs('m:'+(MYSONGS.length-1));
+  transposeSel.value='0';
+  var midis=song.notes.filter(function(n){return n.midi!==null;}).map(function(n){return n.midi;});
+  $('importStatus').innerHTML='✅ Imported <b>'+song.title+'</b> ('+song.source+'): '+song.notes.length+' notes, now spanning '+
+    (midis.length? midiName(Math.min.apply(null,midis))+'–'+midiName(Math.max.apply(null,midis)) : '—')+
+    (shift? ' (auto-transposed '+(shift>0?'+':'')+shift+' semitones to fit your range)' : ' (already inside your range)')+
+    '. It is selected above — turn the mic on and tap Start.';
+}
+$('importBtn').addEventListener('click', function(){
+  var file=$('importFile').files && $('importFile').files[0];
+  var pasted=$('importText').value;
+  try {
+    if(file){ var r=new FileReader(); r.onload=function(){ try { doImport(String(r.result)); } catch(e){ $('importStatus').textContent='❌ '+e.message; } }; r.readAsText(file); }
+    else doImport(pasted);
+  } catch(e){ $('importStatus').textContent='❌ '+e.message; }
+});
+$('exportBtn').addEventListener('click', function(){
+  var s=getSelectedSong(); if(!s) return;
+  var out={ title:s.title, key:s.key||'', notes:s.notes.map(function(n){ return [n.midi, n.beats, n.lyric||'']; }) };
+  var blob=new Blob([JSON.stringify(out, null, 1)], {type:'application/json'});
+  var fname=s.title.replace(/[^a-z0-9]+/gi,'-').toLowerCase()+'.song.json';
+  var file=new File([blob], fname, {type:'application/json'});
+  if(navigator.canShare && navigator.canShare({files:[file]})){ navigator.share({files:[file], title:s.title}).catch(function(){}); }
+  else { var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=fname; a.click(); }
+});
+$('deleteBtn').addEventListener('click', function(){
+  var v=songSel.value||'';
+  if(v.indexOf('m:')!==0){ $('importStatus').textContent='Only imported songs can be deleted — built-ins stay.'; return; }
+  var idx=parseInt(v.split(':')[1],10), gone=MYSONGS.splice(idx,1)[0];
+  saveMySongs(); fillSongs();
+  $('importStatus').textContent='Deleted “'+gone.title+'” from My songs.';
+});
+
 requestAnimationFrame(function(){ if(!analyser) drawHighway(performance.now()); });
 </script>
 </body>
