@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: -apple-system, system-ui, sans-serif; background:#141210; color:#f3ead9; padding:14px; }
+  h1 { font-size:19px; margin:2px 0 4px; }
+  .sub { color:#b8ab90; font-size:13px; margin-bottom:12px; }
+  .card { background:#201c17; border:1px solid #3a332a; border-radius:14px; padding:12px; margin-bottom:12px; }
+  .card h2 { font-size:15px; margin:0 0 8px; color:#ffb35c; }
+  button { background:#e8823a; color:#171310; border:0; border-radius:10px; padding:12px 16px; font-size:16px; font-weight:600; width:100%; }
+  button.secondary { background:#2c2721; color:#f3ead9; border:1px solid #4a4237; }
+  button:disabled { opacity:.4; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  #noteName { font-size:56px; font-weight:700; text-align:center; line-height:1; }
+  #freq { text-align:center; color:#b8ab90; font-size:14px; margin-top:2px; }
+  #needleWrap { position:relative; height:26px; background:#2c2721; border-radius:8px; margin-top:10px; overflow:hidden; }
+  #needleCenter { position:absolute; left:50%; top:0; bottom:0; width:2px; background:#ffb35c; }
+  #needle { position:absolute; top:2px; bottom:2px; width:6px; border-radius:3px; background:#7dd87d; left:50%; margin-left:-3px; transition:left .05s linear; }
+  .needleLabels { display:flex; justify-content:space-between; font-size:11px; color:#8d8171; margin-top:3px; }
+  canvas { width:100%; display:block; background:#171410; border-radius:8px; }
+  #levelWrap { height:12px; background:#2c2721; border-radius:6px; overflow:hidden; margin-top:8px; }
+  #levelBar { height:100%; width:0%; background:#7dd87d; }
+  .status { font-size:13px; color:#b8ab90; min-height:18px; margin-top:6px; }
+  .big { font-size:17px; font-weight:600; }
+  .result { font-size:15px; line-height:1.5; }
+  a { color:#ffb35c; }
+  audio { width:100%; margin-top:8px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+  <h1>🎵 Music Practice — Mic &amp; Voice Test (standalone)</h1>
+  <div class="sub">Standalone version — same test, hosted outside Apps Script so the mic can work. Use headphones. Range saves on this device for now.</div>
+
+  <div class="card">
+    <h2>1 · Microphone</h2>
+    <button id="micBtn">🎙️ Turn on mic</button>
+    <div id="levelWrap"><div id="levelBar"></div></div>
+    <div class="status" id="micStatus">Microphone off.</div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Live pitch</h2>
+    <div id="noteName">—</div>
+    <div id="freq">sing or play a note…</div>
+    <div id="needleWrap"><div id="needleCenter"></div><div id="needle"></div></div>
+    <div class="needleLabels"><span>−50¢ flat</span><span>in tune</span><span>+50¢ sharp</span></div>
+    <canvas id="trace" height="110" style="margin-top:10px;"></canvas>
+    <div class="status">The line is your pitch over time — this becomes the voice highway's pitch trace.</div>
+    <div class="row" style="margin-top:8px;">
+      <button class="secondary" id="refBtn" disabled>▶ Hear reference: C4</button>
+      <button class="secondary" id="matchBtn" disabled>🎯 I sang it — check my match</button>
+    </div>
+    <div class="status" id="matchStatus"></div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Vocal range calibration</h2>
+    <div class="result" id="calibText">Sing and <b>hold</b> a note, then capture it. Lowest comfortable first, then highest. Don't strain — "comfortable" is the point.</div>
+    <div class="row" style="margin-top:8px;">
+      <button class="secondary" id="lowBtn" disabled>⬇ Capture lowest</button>
+      <button class="secondary" id="highBtn" disabled>⬆ Capture highest</button>
+    </div>
+    <div class="status" id="calibStatus"></div>
+    <button id="saveCalibBtn" class="hidden" style="margin-top:8px;">💾 Save my range</button>
+    <div class="status" id="savedStatus"></div>
+  </div>
+
+  <div class="card">
+    <h2>4 · Record a take</h2>
+    <div class="row">
+      <button class="secondary" id="recBtn" disabled>⏺ Record</button>
+      <button class="secondary" id="saveTakeBtn" disabled>☁️ Save / share take</button>
+    </div>
+    <audio id="player" controls class="hidden"></audio>
+    <div class="status" id="recStatus">Nothing recorded yet.</div>
+  </div>
+
+<script>
+var audioCtx=null, analyser=null, stream=null, micOn=false;
+var currentFreq=null, currentCents=null, freqHistory=[];
+var buf=new Float32Array(2048);
+var lowCap=null, highCap=null, matchCents=null;
+var mediaRecorder=null, recChunks=[], recBlob=null, recMime='';
+
+var $=function(id){return document.getElementById(id);};
+var NOTE_NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+function freqToNote(f){ var n=69+12*Math.log2(f/440); var r=Math.round(n);
+  return {name:NOTE_NAMES[((r%12)+12)%12]+(Math.floor(r/12)-1), midi:r, cents:Math.round((n-r)*100)}; }
+
+// Autocorrelation pitch detection (standard algorithm, after Chris Wilson's pitchdetect)
+function autoCorrelate(buf, sampleRate){
+  var SIZE=buf.length, rms=0;
+  for(var i=0;i<SIZE;i++) rms+=buf[i]*buf[i];
+  rms=Math.sqrt(rms/SIZE);
+  if(rms<0.01) return -1;
+  var r1=0, r2=SIZE-1, thres=0.2;
+  for(var i=0;i<SIZE/2;i++) if(Math.abs(buf[i])<thres){ r1=i; break; }
+  for(var i=1;i<SIZE/2;i++) if(Math.abs(buf[SIZE-i])<thres){ r2=SIZE-i; break; }
+  var b=buf.slice(r1,r2); var N=b.length; if(N<32) return -1;
+  var c=new Array(N).fill(0);
+  for(var i=0;i<N;i++) for(var j=0;j<N-i;j++) c[i]+=b[j]*b[j+i];
+  var d=0; while(d<N-1 && c[d]>c[d+1]) d++;
+  var maxval=-1, maxpos=-1;
+  for(var i=d;i<N;i++) if(c[i]>maxval){ maxval=c[i]; maxpos=i; }
+  var T0=maxpos;
+  if(T0>0 && T0<N-1){
+    var x1=c[T0-1], x2=c[T0], x3=c[T0+1];
+    var a=(x1+x3-2*x2)/2, bb=(x3-x1)/2;
+    if(a) T0=T0-bb/(2*a);
+  }
+  return sampleRate/T0;
+}
+
+function drawTrace(){
+  var cv=$('trace'), ctx=cv.getContext('2d');
+  var W=cv.width=cv.clientWidth*2, H=cv.height=220;
+  ctx.clearRect(0,0,W,H);
+  // gridlines every octave-ish: draw C notes range C2..C6 mapped log
+  var minMidi=36, maxMidi=84;
+  ctx.strokeStyle='#3a332a'; ctx.fillStyle='#8d8171'; ctx.font='20px sans-serif';
+  for(var m=minMidi;m<=maxMidi;m++){
+    if(m%12===0){ var y=H-((m-minMidi)/(maxMidi-minMidi))*H;
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+      ctx.fillText(NOTE_NAMES[m%12]+(Math.floor(m/12)-1), 6, y-4); }
+  }
+  ctx.strokeStyle='#ffb35c'; ctx.lineWidth=3; ctx.beginPath();
+  var started=false;
+  var N=freqHistory.length;
+  for(var i=0;i<N;i++){
+    var f=freqHistory[i]; if(!f){ started=false; continue; }
+    var midi=69+12*Math.log2(f/440);
+    var x=(i/119)*W, y=H-((midi-minMidi)/(maxMidi-minMidi))*H;
+    if(!started){ ctx.moveTo(x,y); started=true; } else ctx.lineTo(x,y);
+  }
+  ctx.stroke();
+}
+
+function tick(){
+  if(!micOn) return;
+  analyser.getFloatTimeDomainData(buf);
+  var f=autoCorrelate(buf, audioCtx.sampleRate);
+  // level meter
+  var rms=0; for(var i=0;i<buf.length;i++) rms+=buf[i]*buf[i];
+  rms=Math.sqrt(rms/buf.length);
+  $('levelBar').style.width=Math.min(100, rms*300)+'%';
+  if(f>50 && f<1200){
+    var n=freqToNote(f);
+    currentFreq=f; currentCents=n.cents;
+    $('noteName').textContent=n.name;
+    $('freq').textContent=f.toFixed(1)+' Hz · '+(n.cents>=0?'+':'')+n.cents+' cents';
+    var pct=50 + Math.max(-50, Math.min(50, n.cents));
+    $('needle').style.left=pct+'%';
+    $('needle').style.background=Math.abs(n.cents)<=15?'#7dd87d':'#e8c53a';
+    freqHistory.push(f);
+  } else {
+    currentFreq=null;
+    freqHistory.push(null);
+  }
+  if(freqHistory.length>120) freqHistory.shift();
+  drawTrace();
+  requestAnimationFrame(tick);
+}
+
+$('micBtn').addEventListener('click', function(){
+  if(micOn) return;
+  navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}})
+  .then(function(s){
+    stream=s;
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    var src=audioCtx.createMediaStreamSource(s);
+    analyser=audioCtx.createAnalyser(); analyser.fftSize=2048;
+    src.connect(analyser);
+    micOn=true;
+    $('micStatus').textContent='✅ Microphone is ON — the gate test passed. Sing or play a note.';
+    $('micBtn').textContent='🎙️ Mic on'; $('micBtn').disabled=true;
+    ['refBtn','matchBtn','lowBtn','highBtn','recBtn'].forEach(function(id){ $(id).disabled=false; });
+    tick();
+  })
+  .catch(function(err){
+    $('micStatus').textContent='❌ Mic blocked: '+err.name+' — '+err.message;
+  });
+});
+
+// Reference note: C4 = 261.63 Hz
+$('refBtn').addEventListener('click', function(){
+  if(!audioCtx) return;
+  var o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.frequency.value=261.63; o.type='sine';
+  g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime+0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime+1.4);
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start(); o.stop(audioCtx.currentTime+1.5);
+  $('matchStatus').textContent='That was C4 (middle C). Sing it back, hold it, then tap "check my match".';
+});
+
+$('matchBtn').addEventListener('click', function(){
+  captureStable(function(res){
+    if(!res){ $('matchStatus').textContent='No stable note heard — hold the note steady for 2 seconds and try again.'; return; }
+    var n=freqToNote(res);
+    var diff=((n.midi-60+6)%12)-6; // semitone distance to C, wrapped
+    matchCents = (n.midi===60) ? n.cents : null;
+    if(n.midi===60) $('matchStatus').textContent='You sang '+n.name+' at '+res.toFixed(1)+' Hz — '+(n.cents>=0?'+':'')+n.cents+' cents vs C4. '+(Math.abs(n.cents)<=15?'Right on it. 🎯':Math.abs(n.cents)<=35?'Close.':'Noticeably '+(n.cents>0?'sharp.':'flat.'));
+    else $('matchStatus').textContent='You sang '+n.name+' — the target was C4. Try sliding '+(n.midi<60?'up':'down')+' to it.';
+  });
+});
+
+// Capture a stable pitch: sample currentFreq for ~2s, take the median
+function captureStable(done){
+  var samples=[], start=Date.now();
+  $('calibStatus').textContent='Listening… hold the note steady…';
+  var iv=setInterval(function(){
+    if(currentFreq) samples.push(currentFreq);
+    if(Date.now()-start>2000){
+      clearInterval(iv);
+      if(samples.length<10){ done(null); return; }
+      samples.sort(function(a,b){return a-b;});
+      done(samples[Math.floor(samples.length/2)]);
+    }
+  }, 100);
+}
+
+$('lowBtn').addEventListener('click', function(){
+  captureStable(function(res){
+    if(!res){ $('calibStatus').textContent='No stable note heard for the low capture — try again, a bit louder.'; return; }
+    var n=freqToNote(res); lowCap={freq:res, name:n.name, midi:n.midi};
+    $('calibStatus').textContent='Lowest captured: '+n.name+' ('+res.toFixed(1)+' Hz). Now the highest.';
+    maybeShowSave();
+  });
+});
+$('highBtn').addEventListener('click', function(){
+  captureStable(function(res){
+    if(!res){ $('calibStatus').textContent='No stable note heard for the high capture — try again, a bit louder.'; return; }
+    var n=freqToNote(res); highCap={freq:res, name:n.name, midi:n.midi};
+    $('calibStatus').textContent='Highest captured: '+n.name+' ('+res.toFixed(1)+' Hz).';
+    maybeShowSave();
+  });
+});
+function maybeShowSave(){
+  if(lowCap && highCap){
+    var span=highCap.midi-lowCap.midi;
+    $('calibText').innerHTML='Your range: <span class="big">'+lowCap.name+' – '+highCap.name+'</span> ('+span+' semitones, about '+(span/12).toFixed(1)+' octaves). This sets your warm-up scales and song keys.';
+    $('saveCalibBtn').classList.remove('hidden');
+  }
+}
+$('saveCalibBtn').addEventListener('click', function(){
+  var data={
+    lowNote: lowCap.name, lowHz: Math.round(lowCap.freq*10)/10,
+    highNote: highCap.name, highHz: Math.round(highCap.freq*10)/10,
+    rangeNotes: lowCap.name+'-'+highCap.name,
+    matchNote: matchCents!==null ? 'C4' : '', matchCents: matchCents,
+    savedAt: new Date().toISOString()
+  };
+  try { localStorage.setItem('musicPracticeRange', JSON.stringify(data)); } catch(e) {}
+  $('savedStatus').textContent='✅ Range saved on this device: '+data.rangeNotes+'. Tell Muse your range and it goes into the project record.';
+});
+
+// Recording (same mic stream)
+$('recBtn').addEventListener('click', function(){
+  if(mediaRecorder && mediaRecorder.state==='recording'){
+    mediaRecorder.stop();
+    $('recBtn').textContent='⏺ Record';
+    $('recStatus').textContent='Stopping…';
+    return;
+  }
+  recChunks=[];
+  recMime = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+  mediaRecorder = recMime ? new MediaRecorder(stream, {mimeType: recMime}) : new MediaRecorder(stream);
+  mediaRecorder.ondataavailable=function(e){ if(e.data.size) recChunks.push(e.data); };
+  mediaRecorder.onstop=function(){
+    recBlob=new Blob(recChunks, {type: mediaRecorder.mimeType});
+    recMime=mediaRecorder.mimeType;
+    var url=URL.createObjectURL(recBlob);
+    var p=$('player'); p.src=url; p.classList.remove('hidden');
+    $('saveTakeBtn').disabled=false;
+    $('recStatus').textContent='Recorded ('+Math.round(recBlob.size/1024)+' KB). Play it back, or save it to Drive.';
+  };
+  mediaRecorder.start();
+  $('recBtn').textContent='⏹ Stop';
+  $('recStatus').textContent='🔴 Recording… sing or play, then tap Stop.';
+});
+
+$('saveTakeBtn').addEventListener('click', function(){
+  if(!recBlob) return;
+  var fname='music-take.'+((recMime.indexOf('mp4')>=0)?'m4a':(recMime.indexOf('ogg')>=0?'ogg':'webm'));
+  var file=new File([recBlob], fname, {type: recMime});
+  if(navigator.canShare && navigator.canShare({files:[file]})){
+    navigator.share({files:[file], title:'Music practice take'}).then(function(){
+      $('recStatus').textContent='Shared — save it to Drive from the share sheet if you want to keep it.';
+    }).catch(function(){});
+  } else {
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(recBlob); a.download=fname; a.click();
+    $('recStatus').textContent='Downloading the take file — on iPhone, use Share from the player if download is awkward.';
+  }
+});
+
+// Show any previously saved range (this device)
+try {
+  var savedRange=JSON.parse(localStorage.getItem('musicPracticeRange')||'null');
+  if(savedRange){
+    $('savedStatus').innerHTML='Saved range on this device: <b>'+savedRange.lowNote+' – '+savedRange.highNote+'</b>. You can re-run the calibration any time.';
+  }
+} catch(e) {}
+</script>
+</body>
+</html>
