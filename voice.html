@@ -24,7 +24,12 @@
   .status { font-size:15px; line-height:1.45; color:#b8ab90; min-height:20px; margin-top:8px; overflow-wrap:break-word; }
   #highway { width:100%; height:250px; display:block; background:#171410; border-radius:10px; }
   #targetNote { font-size:54px; font-weight:700; text-align:center; line-height:1.05; }
-  #targetLyric { text-align:center; font-size:21px; color:#ffb35c; min-height:28px; }
+  #targetLyric { text-align:center; font-size:31px; font-weight:700; color:#ffb35c; min-height:40px; line-height:1.15; }
+  #karaoke { margin-top:14px; font-size:25px; line-height:1.7; color:#cfc3ab; }
+  #karaoke .kline { margin:3px 0; }
+  #karaoke .ks { padding:1px 4px; border-radius:7px; }
+  #karaoke .ks.done { color:#6f6455; }
+  #karaoke .ks.on { background:#e8823a; color:#171310; font-weight:700; }
   #scoreBar { display:flex; justify-content:space-between; font-size:16px; margin-top:10px; color:#f3ead9; }
   #scoreBar b { color:#7dd87d; }
   .hidden { display:none; }
@@ -92,6 +97,15 @@
       <input type="checkbox" id="guideChk" checked style="width:24px; height:24px;"> Play each target note before I sing it (wait mode)
     </label>
 
+  </div>
+
+  <div class="card">
+    <h2 id="stageTitle">Highway</h2>
+    <canvas id="highway"></canvas>
+    <div id="targetLyric"></div>
+    <div id="targetNote">—</div>
+    <div id="scoreBar"><span>Score <b id="scoreVal">0</b></span><span>Note <span id="noteProg">–</span></span><span>Streak <b id="streakVal">0</b></span></div>
+    <div id="karaoke" class="hidden"></div>
     <div class="row" style="margin-top:12px;">
       <button id="startBtn" disabled>▶ Start</button>
       <button class="secondary" id="listenBtn" disabled>👂 Listen first</button>
@@ -99,6 +113,7 @@
     <div class="row" style="margin-top:8px;">
       <button class="secondary" id="stopBtn" disabled>⏹ Stop</button>
     </div>
+    <div class="status" id="stageStatus">Pick a warm-up or song and tap Start.</div>
   </div>
 
   <div class="card">
@@ -114,15 +129,6 @@
       <button class="secondary" id="exportBtn">⬇ Export selected song (JSON)</button>
       <button class="secondary" id="deleteBtn">🗑 Delete imported song</button>
     </div>
-  </div>
-
-  <div class="card">
-    <h2 id="stageTitle">Highway</h2>
-    <canvas id="highway"></canvas>
-    <div id="targetLyric"></div>
-    <div id="targetNote">—</div>
-    <div id="scoreBar"><span>Score <b id="scoreVal">0</b></span><span>Note <span id="noteProg">–</span></span><span>Streak <b id="streakVal">0</b></span></div>
-    <div class="status" id="stageStatus">Pick a warm-up or song and tap Start.</div>
   </div>
 
   <div class="card hidden" id="summaryCard">
@@ -199,6 +205,8 @@ function updateSongInfo(){ var s=getSelectedSong(); if(!s) return;
   if(!midis.length){ $('songInfo').textContent=s.notes.length+' notes'; return; }
   $('songInfo').textContent=(s.key||'imported')+' · spans '+midiName(Math.min.apply(null,midis))+'–'+midiName(Math.max.apply(null,midis))+' · '+s.notes.length+' notes'; }
 songSel.addEventListener('change', updateSongInfo);
+songSel.addEventListener('change', previewKaraoke);
+transposeSel.addEventListener('change', previewKaraoke);
 var transposeSel=$('transposeSel');
 for(var tv=-6; tv<=6; tv++){ var to=document.createElement('option'); to.value=tv; to.textContent=(tv>0?'+':'')+tv; transposeSel.appendChild(to); }
 transposeSel.value='0';
@@ -219,7 +227,7 @@ $('patternSel').addEventListener('change', fillStarts); fillStarts();
 /* ---------- tabs ---------- */
 var mode='warm';
 $('tabWarm').addEventListener('click', function(){ mode='warm'; $('tabWarm').classList.add('on'); $('tabSong').classList.remove('on'); $('warmPanel').classList.remove('hidden'); $('songPanel').classList.add('hidden'); });
-$('tabSong').addEventListener('click', function(){ mode='song'; $('tabSong').classList.add('on'); $('tabWarm').classList.remove('on'); $('songPanel').classList.remove('hidden'); $('warmPanel').classList.add('hidden'); });
+$('tabSong').addEventListener('click', function(){ mode='song'; $('tabSong').classList.add('on'); $('tabWarm').classList.remove('on'); $('songPanel').classList.remove('hidden'); $('warmPanel').classList.add('hidden'); previewKaraoke(); });
 
 /* ---------- audio: mic + pitch (same engine as the test page) ---------- */
 var audioCtx=null, analyser=null, micOn=false, buf=new Float32Array(2048);
@@ -308,6 +316,7 @@ function startSession(){
       score:0, streak:0, best:0, results:[], advFrom:0, advTo:0, advUntil:0, guidePlayed:false };
   trace=[];
   $('stageTitle').textContent=seq.title;
+  renderKaraoke(seq);
   $('summaryCard').classList.add('hidden');
   $('stopBtn').disabled=false; $('startBtn').disabled=true; $('listenBtn').disabled=true;
   $('scoreVal').textContent='0'; $('streakVal').textContent='0';
@@ -406,6 +415,45 @@ function stopSession(){ if(S){ S=null; $('stageStatus').textContent='Stopped.'; 
 $('startBtn').addEventListener('click', startSession);
 $('stopBtn').addEventListener('click', stopSession);
 
+
+/* ---------- karaoke lyrics view ---------- */
+var karaokeIdx=-2, karaokeBuilt=false;
+function kEsc(t){ return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function renderKaraoke(seq){
+  var el=$('karaoke'); karaokeIdx=-2; karaokeBuilt=false;
+  if(mode!=='song' || !seq){ el.classList.add('hidden'); el.innerHTML=''; return; }
+  var html='', lineOpen=false, any=false;
+  seq.notes.forEach(function(n, i){
+    if(n.midi===null){ if(lineOpen){ html+='</div>'; lineOpen=false; } return; }
+    if(!n.lyric) return;
+    if(!lineOpen){ html+='<div class="kline">'; lineOpen=true; }
+    html+='<span class="ks" data-i="'+i+'">'+kEsc(n.lyric)+'</span>';
+    if(n.lyric.slice(-1)!=='-') html+=' ';
+    any=true;
+  });
+  if(lineOpen) html+='</div>';
+  el.innerHTML=html;
+  el.classList.toggle('hidden', !any);
+  karaokeBuilt=any;
+}
+function syncKaraoke(){
+  if(!karaokeBuilt) return;
+  var idx=-1;
+  if(S){
+    if(S.phase==='listen'){ idx=0; while(idx<S.seq.notes.length-1 && S.starts[idx+1]<=S.pos) idx++; }
+    else idx=S.idx;
+  }
+  if(idx===karaokeIdx) return;
+  karaokeIdx=idx;
+  var spans=$('karaoke').querySelectorAll('.ks');
+  for(var j=0;j<spans.length;j++){
+    var i=parseInt(spans[j].getAttribute('data-i'),10);
+    spans[j].classList.toggle('on', i===idx);
+    spans[j].classList.toggle('done', idx>=0 && i<idx);
+  }
+}
+function previewKaraoke(){ if(mode==='song'){ try{ renderKaraoke(buildSequence()); }catch(e){} } }
+
 /* ---------- listen mode ---------- */
 var listening=false;
 $('listenBtn').addEventListener('click', function(){
@@ -413,6 +461,7 @@ $('listenBtn').addEventListener('click', function(){
   var seq=buildSequence(), beatSec=parseFloat($('speedSel').value,10);
   listening=true; $('listenBtn').disabled=true; $('startBtn').disabled=true;
   $('stageTitle').textContent=seq.title+' (listening)';
+  renderKaraoke(seq);
   var t=0.15;
   seq.notes.forEach(function(n){ if(n.midi!==null) playTone(n.midi, Math.min(1.1, n.beats*beatSec*0.95), t); t+=n.beats*beatSec; });
   S={ seq:seq, starts:beatStarts(seq.notes), idx:0, pos:0, phase:'listen', listenStart:performance.now()+150, beatSec:beatSec, results:[], score:0, streak:0, best:0 };
@@ -495,6 +544,7 @@ function frame(){
     $('targetLyric').textContent=S.seq.notes[i].lyric||'';
     $('noteProg').textContent=(i+1)+' / '+S.seq.notes.length;
   }
+  syncKaraoke();
   drawHighway(now);
 }
 
@@ -551,7 +601,7 @@ function drawHighway(now){
     ctx.fillStyle=done||active? '#171310' : '#f3ead9';
     ctx.font='bold 21px sans-serif';
     ctx.fillText(midiName(n.midi), x+8, ny+24);
-    if(n.lyric && mode==='song'){ ctx.fillStyle='#b8ab90'; ctx.font='20px sans-serif'; ctx.fillText(n.lyric, x+8, ny+nh+24); }
+    if(n.lyric && mode==='song'){ ctx.fillStyle='#e8dcc0'; ctx.font='bold 23px sans-serif'; ctx.fillText(n.lyric, x+8, ny+nh+24); }
   });
   // live pitch trace (last ~5s, ending at the playhead)
   if(trace.length>1){
