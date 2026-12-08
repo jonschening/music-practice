@@ -588,7 +588,7 @@ function autoFit(song){
   var lo=Math.min.apply(null,midis), hi=Math.max.apply(null,midis);
   if(lo>=RANGE.low && hi<=RANGE.high) return 0;
   var best=0, bestScore=1e9;
-  for(var s=-12;s<=12;s++){
+  for(var s=-24;s<=24;s++){
     var out=0, dist=0;
     midis.forEach(function(m){ var mm=m+s; if(mm<RANGE.low){ out++; dist+=RANGE.low-mm; } if(mm>RANGE.high){ out++; dist+=mm-RANGE.high; } });
     var score=out*100+dist+Math.abs(s)*0.1;
