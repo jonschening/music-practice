@@ -205,12 +205,12 @@ function updateSongInfo(){ var s=getSelectedSong(); if(!s) return;
   if(!midis.length){ $('songInfo').textContent=s.notes.length+' notes'; return; }
   $('songInfo').textContent=(s.key||'imported')+' · spans '+midiName(Math.min.apply(null,midis))+'–'+midiName(Math.max.apply(null,midis))+' · '+s.notes.length+' notes'; }
 songSel.addEventListener('change', updateSongInfo);
-songSel.addEventListener('change', previewKaraoke);
-transposeSel.addEventListener('change', previewKaraoke);
 var transposeSel=$('transposeSel');
 for(var tv=-6; tv<=6; tv++){ var to=document.createElement('option'); to.value=tv; to.textContent=(tv>0?'+':'')+tv; transposeSel.appendChild(to); }
 transposeSel.value='0';
 fillSongs();
+songSel.addEventListener('change', previewKaraoke);
+transposeSel.addEventListener('change', previewKaraoke);
 
 function fillStarts(){
   var pat=PATTERNS[$('patternSel').value];
